@@ -1,4 +1,4 @@
-This is a remark regarding the stochasticity of COMPOSITION. For this, I’ve uploaded the outputs of COMPOSITION with 16 different seeds, and you can open them using: 
+This is a remark regarding the stochasticity of COMPOSITION. For this, I’ve uploaded the outputs of COMPOSITION with 16 different seeds for the breast cancer Xenium data, and you can open them using: 
 
 ```python
 hid_dim=128; num_topics=32; n_celltypes=20
