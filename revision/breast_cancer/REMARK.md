@@ -1,4 +1,4 @@
-Thanks for bringing up the important suggestion regarding the stochasticity of COMPOSITION. For this, I’ve uploaded the outputs of COMPOSITION with 16 different seeds at https://github.com/CM-Compbio-Group/COMPOSITION/tree/main/revision/breast_cancer. 
+This is a remark regarding the stochasticity of COMPOSITION. For this, I’ve uploaded the outputs of COMPOSITION with 16 different seeds, and you can open them using: 
 
 ```python
 hid_dim=128; num_topics=32; n_celltypes=20
