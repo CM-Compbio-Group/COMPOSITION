@@ -1,6 +1,7 @@
 Thanks for bringing up the important suggestion regarding the stochasticity of COMPOSITION. For this, I’ve uploaded the outputs of COMPOSITION with 16 different seeds at https://github.com/CM-Compbio-Group/COMPOSITION/tree/main/revision/breast_cancer. 
 
 ```python
+hid_dim=128; num_topics=32; n_celltypes=20
 model = VGAE(ProdLDAEncoder(data.num_features, hid_dim, num_topics))
 model.load_state_dict(torch.load("260320_model_seed3_3390532.pth"))
 model_ff = FFPredict(num_topics, n_celltypes)
