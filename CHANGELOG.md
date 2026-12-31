@@ -143,3 +143,4 @@ All notable changes to this project will be documented in this file.
 
 #### Added - 2026-12-31
 - Added step1_gradient_simulation
+- Added step1_spatial_gp_simulation
