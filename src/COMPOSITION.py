@@ -1192,6 +1192,7 @@ def step1_prev_simulation():
     
     return adata, data, dataloader, coords, domain_ids, cell_types_obs
 
+
 def step1_gradient_simulation():
     # ============================================================
     # 1) Global parameters
@@ -1380,6 +1381,166 @@ def step1_gradient_simulation():
     )
     
     return adata, data, dataloader, coords, domain_ids, cell_types_obs
+
+
+def step1_spatial_gp_simulation(
+    length_scale=25.0,
+    gp_scale=2.0,
+    seed=123
+):
+    # ============================================================
+    # 1) Global parameters (Matched with previous simulations)
+    # ============================================================
+    K1 = 9
+    K2 = 9
+    K3 = 9
+    C  = K1 + 2*K2 + K3        # 36 cell-types total
+    
+    H_dom, W_dom      = 50, 100
+    domains_per_side  = 3
+    H_full = domains_per_side * H_dom           # 150
+    W_full = domains_per_side * W_dom           # 300
+    N      = H_full * W_full                    # 45,000
+    
+    DIM_Z   = K1 + K2 + 1       # 19 (kept for metadata consistency)
+    d_expr  = 20                # top-PC dimension
+    EPS     = 1e-6
+    rng     = np.random.default_rng(seed)
+    # ============================================================
+
+    # ------------------------------------------------------------
+    # 2) Spatial coordinate & dummy domain index (Domain-free)
+    # ------------------------------------------------------------
+    ys, xs = np.mgrid[0:H_full, 0:W_full]
+    coords = np.stack([xs.ravel(), ys.ravel()], axis=1)  # (N, 2) -> (x, y)
+    domain_ids = np.zeros(N, dtype=int)                  # No discrete domains
+
+    # ------------------------------------------------------------
+    # 3) Spatial Gaussian Process (2D Spectral RBF Kernel)
+    # ------------------------------------------------------------
+    def sample_2d_gp_rbf(H, W, l_scale, rng_gen):
+        """Fast 2D stationary Gaussian Process sampling via FFT."""
+        # Pad grid to avoid periodic boundary wrap-around artifacts
+        H_pad, W_pad = H * 2, W * 2
+        fy = np.fft.fftfreq(H_pad)
+        fx = np.fft.fftfreq(W_pad)
+        FX, FY = np.meshgrid(fx, fy)
+        
+        # Power spectrum of 2D Squared Exponential (RBF) kernel
+        freq_sq = FX**2 + FY**2
+        psd = np.exp(-2.0 * (np.pi**2) * (l_scale**2) * freq_sq)
+        
+        # Sample complex Gaussian white noise in frequency domain
+        noise_real = rng_gen.normal(0, 1, size=(H_pad, W_pad))
+        noise_imag = rng_gen.normal(0, 1, size=(H_pad, W_pad))
+        spectrum = (noise_real + 1j * noise_imag) * np.sqrt(psd)
+        
+        # Inverse FFT and crop back to original grid
+        field = np.fft.ifft2(spectrum).real[:H, :W]
+        # Standardize to zero mean, unit variance
+        field = (field - field.mean()) / (field.std() + 1e-8)
+        return field.ravel()
+
+    # Generate independent GP fields for all C cell types
+    gp_logits = np.zeros((N, C))
+    for c in range(C):
+        gp_logits[:, c] = gp_scale * sample_2d_gp_rbf(H_full, W_full, length_scale, rng)
+
+    # Convert GP logits to valid probability simplex via Softmax
+    gp_logits -= gp_logits.max(axis=1, keepdims=True)
+    exp_logits = np.exp(gp_logits)
+    P_true = exp_logits / exp_logits.sum(axis=1, keepdims=True)
+    P_true = np.clip(P_true, EPS, 1.0)
+    P_true /= P_true.sum(axis=1, keepdims=True)
+
+    # Sample observed discrete cell type per spot
+    cell_types_obs = np.array([rng.choice(C, p=P_true[i]) for i in range(N)], dtype=int)
+
+    # Compute log-probability matrix as continuous ground-truth representation
+    z_embeddings = np.log(P_true)  # (N, 36)
+
+    # ------------------------------------------------------------
+    # 4) 4-neighbor adjacency matrix (sparse CSR, aligned with coords)
+    # ------------------------------------------------------------
+    index_grid = np.arange(N).reshape(H_full, W_full)
+    
+    edge_i, edge_j = [], []
+    for y in range(H_full):
+        for x in range(W_full):
+            v = index_grid[y, x]
+            if x + 1 < W_full:
+                u = index_grid[y, x+1]
+                edge_i.extend([v, u])
+                edge_j.extend([u, v])
+            if y + 1 < H_full:
+                u = index_grid[y+1, x]
+                edge_i.extend([v, u])
+                edge_j.extend([u, v])
+    
+    adjacency = sp.coo_matrix(
+        (np.ones(len(edge_i), dtype=np.float32), (edge_i, edge_j)),
+        shape=(N, N)
+    ).tocsr()
+
+    # ------------------------------------------------------------
+    # 5) Expression (or PCA) matrix X_simulated
+    # ------------------------------------------------------------
+    M_expr = rng.normal(0, 1, size=(C, d_expr))     # (36, 20)
+    X_simulated = M_expr[cell_types_obs]            # (N, 20)
+
+    obs = pd.DataFrame({
+        "domain_id": domain_ids.astype(str),
+        "cell_type": cell_types_obs.astype(str)
+    }, index=[f"spot_{i}" for i in range(N)])
+    var = pd.DataFrame(index=[f"feature_{i}" for i in range(d_expr)])
+    
+    adata = ad.AnnData(X=X_simulated, obs=obs, var=var)
+    adata.obsm["spatial"] = coords
+    adata.obsm["true_probs"] = P_true               # Ground-truth continuous spatial proportions
+    adata.obsm["z_embeddings"] = z_embeddings
+    adata.obsp["spatial_connectivities"] = adjacency
+    adata.uns["simulation_params"] = {
+        "simulation_type": "spatial_gp_domain_free",
+        "C": C,
+        "H_full": H_full,
+        "W_full": W_full,
+        "length_scale": length_scale,
+        "gp_scale": gp_scale,
+        "seed": seed,
+        "DIM_Z": DIM_Z,
+        "d_expr": d_expr
+    }
+    adata.obs['x'] = coords[:, 0]
+    adata.obs['y'] = coords[:, 1]
+
+    # ------------------------------------------------------------
+    # 6) Simple sanity check & PyG DataLoader
+    # ------------------------------------------------------------
+    print(f"N spots              : {N}")
+    print("coords shape         :", coords.shape)
+    print("true_probs shape     :", P_true.shape)
+    print("X_simulated shape    :", X_simulated.shape)
+    print("adjacency nnz        :", adjacency.nnz)
+
+    def load_data_gp_simulation(X, adjacency):
+        adjacency_coo = adjacency.tocoo()
+        edge_index = np.vstack((adjacency_coo.row, adjacency_coo.col))
+        edge_index = torch.tensor(edge_index, dtype=torch.long)
+        x = torch.tensor(X, dtype=torch.float)
+        return Data(x=x, edge_index=edge_index)
+        
+    data = load_data_gp_simulation(X_simulated, adjacency)
+
+    dataloader = NeighborLoader( 
+        data,
+        input_nodes=torch.arange(data.num_nodes),
+        num_neighbors=[10, 5],
+        batch_size=2048,
+        shuffle=True
+    )
+    
+    return adata, data, dataloader, coords, domain_ids, cell_types_obs
+
 
 step2_run_prev_simulation = step2_run
 step3_postprocess_prev_simulation = step3_postprocess
