@@ -134,3 +134,12 @@ All notable changes to this project will be documented in this file.
 
 #### Fixed - 2026-07-17
 - Replaced the softmax activation for niche composition with softplus
+
+---
+
+## [2.0.0] Revision
+#### Added - 2026-12-24
+- Uploaded model weights for breast cancer data
+
+#### Added - 2026-12-31
+- Added step1_gradient_simulation
