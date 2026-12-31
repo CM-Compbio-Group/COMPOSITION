@@ -1192,6 +1192,195 @@ def step1_prev_simulation():
     
     return adata, data, dataloader, coords, domain_ids, cell_types_obs
 
+def step1_gradient_simulation():
+    # ============================================================
+    # 1) Global parameters
+    # ============================================================
+    # --- composition ----------------------------------------------------
+    K1 = 9        # domain-marker cell-types
+    K2 = 9        # paired  ✕2  → 18
+    K3 = 9        # rare
+    C  = K1 + 2*K2 + K3        # 36 cell-types total
+    
+    # --- spot / space ------------------------------------------------
+    H_dom, W_dom      = 50, 100                 # domain height, width
+    domains_per_side  = 3                       # 3×3 = 9 domains
+    n_domains         = K1                      # (=9)
+    spots_per_domain  = H_dom * W_dom           # 5,000
+    
+    H_full = domains_per_side * H_dom           # 150
+    W_full = domains_per_side * W_dom           # 300
+    N      = H_full * W_full                    # 45,000
+    
+    # --- statistical distribution --------------------------------------------------
+    mu_dom_min, mu_dom_max = 0.20, 0.70         # left-to-right gradient range
+    sd_dom                 = 0.01
+    mu_pair, sd_pair       = 0.20, 0.04
+    EPS = 1e-6
+    rng = np.random.default_rng(123)
+    
+    # --- z-embedding / expression -------------------------------------------
+    DIM_Z   = K1 + K2 + 1       # 19
+    d_expr  = 20                # top-PC dimension
+    # ============================================================
+    
+    # ------------------------------------------------------------
+    # 2) Spatial coordinate & domain index (Row-major aligned)
+    # ------------------------------------------------------------
+    ys, xs = np.mgrid[0:H_full, 0:W_full]
+    coords = np.stack([xs.ravel(), ys.ravel()], axis=1)  # (N, 2) -> (x, y)
+    
+    dx_arr = coords[:, 0] // W_dom
+    dy_arr = coords[:, 1] // H_dom
+    domain_ids = (dy_arr * domains_per_side + dx_arr).astype(int)  # (N,)
+    
+    # ------------------------------------------------------------
+    # 3) Celltype label & z-embedding simulation (with L->R gradient)
+    # ------------------------------------------------------------
+    def tnorm(m, s, lo=0., hi=1.):
+        """truncated Normal one-liner"""
+        while True:
+            x = rng.normal(m, s)
+            if lo < x < hi:
+                return x
+    
+    def idx_pairA(d): return K1 + 2*d
+    def idx_pairB(d): return K1 + 2*d + 1
+    rare_idx = np.arange(K1 + 2*K2, C)
+    
+    cell_types_obs = np.empty(N, dtype=int)
+    z_raw_matrix   = np.zeros((N, DIM_Z))
+    
+    for d in range(n_domains):                           # 0..8
+        idx = np.where(domain_ids == d)[0]
+        dx = d % domains_per_side
+        x_start = dx * W_dom
+        
+        for i in idx:
+            # Relative x position inside the current domain [0.0, 1.0]
+            rel_x = (coords[i, 0] - x_start) / (W_dom - 1)
+            mu_dom_local = mu_dom_min + (mu_dom_max - mu_dom_min) * rel_x
+
+            # ---------- (1) Probability vector p --------------------------------
+            while True:
+                p_dom = tnorm(mu_dom_local, sd_dom)
+                p_sum = tnorm(
+                    mu_pair + (1) * sd_pair / sd_dom * (p_dom - mu_dom_local),
+                    sd_pair * np.sqrt(1 - (1)**2)
+                )
+                if p_dom + p_sum < 0.95:
+                    break
+            pA, pB  = p_sum / 2, p_sum / 2
+            remain  = 1.0 - p_dom - p_sum
+            p       = np.full(C, EPS)                    # Initialize to small value
+            p[d]                   = p_dom
+            p[idx_pairA(d)]        = pA
+            p[idx_pairB(d)]        = pB
+            # Same distribution to other rare types
+            p[rare_idx] += (remain - EPS * (C - 3)) / len(rare_idx)
+    
+            # ---------- (2) Celltype label --------------------------------
+            cell_types_obs[i] = rng.choice(C, p=p)
+    
+            # ---------- (3) z_raw (before normalization) ---------------------------
+            z = np.zeros(DIM_Z)
+            # ① Domain marker 9
+            z[:K1] = np.log(p[:K1])
+            # ② Pair average log 9
+            for j in range(K2):
+                z[K1 + j] = np.log((p[idx_pairA(j)] + p[idx_pairB(j)]) / 2)
+            # ③ Rare sum log
+            z[-1] = np.log(p[rare_idx].sum())
+            z_raw_matrix[i] = z
+    
+    # Scaling(option) → Put it on γ= 1 here
+    z_embeddings = z_raw_matrix.copy()          # (N, 19)
+    
+    # ------------------------------------------------------------
+    # 4) 4-neighbor adjacency matrix (sparse CSR, aligned with coords)
+    # ------------------------------------------------------------
+    index_grid = np.arange(N).reshape(H_full, W_full)
+    
+    edge_i, edge_j = [], []
+    for y in range(H_full):
+        for x in range(W_full):
+            v = index_grid[y, x]
+            if x + 1 < W_full:
+                u = index_grid[y, x+1]
+                edge_i.extend([v, u])
+                edge_j.extend([u, v])
+            if y + 1 < H_full:
+                u = index_grid[y+1, x]
+                edge_i.extend([v, u])
+                edge_j.extend([u, v])
+    
+    adjacency = sp.coo_matrix(
+        (np.ones(len(edge_i), dtype=np.float32), (edge_i, edge_j)),
+        shape=(N, N)
+    ).tocsr()
+    
+    # ------------------------------------------------------------
+    # 5) Expression (or PCA) matrix X_simulated
+    #     - Fixed 20-D vector per cell type, noise X
+    # ------------------------------------------------------------
+    M_expr = rng.normal(0, 1, size=(C, d_expr))     # (36, 20)
+    X_simulated = M_expr[cell_types_obs]            # (N, 20)
+
+    obs = pd.DataFrame({
+        "domain_id": domain_ids.astype(str),
+        "cell_type": cell_types_obs.astype(str)
+    }, index=[f"spot_{i}" for i in range(N)])
+    var = pd.DataFrame(index=[f"feature_{i}" for i in range(d_expr)])
+    adata = ad.AnnData(X=X_simulated, obs=obs, var=var)
+    adata.obsm["spatial"] = coords
+    adata.obsm["z_embeddings"] = z_embeddings
+    adata.obsp["spatial_connectivities"] = adjacency
+    adata.uns["simulation_params"] = {
+        "K1": K1,
+        "K2": K2,
+        "K3": K3,
+        "C": C,
+        "spots_per_domain": spots_per_domain,
+        "H_dom": H_dom,
+        "W_dom": W_dom,
+        "domains_per_side": domains_per_side,
+        "mu_dom_min": mu_dom_min,
+        "mu_dom_max": mu_dom_max,
+        "DIM_Z": DIM_Z,
+        "d_expr": d_expr
+    }
+    adata.obs['x'] = coords[:, 0]
+    adata.obs['y'] = coords[:, 1]
+    
+    # ------------------------------------------------------------
+    # 6) Simple sanity check
+    # ------------------------------------------------------------
+    print(f"N spots              : {N}")
+    print("coords shape         :", coords.shape)
+    print("z_embeddings shape   :", z_embeddings.shape)
+    print("X_simulated shape    :", X_simulated.shape)
+    print("adjacency nnz        :", adjacency.nnz)
+
+    def load_data_gradient_simulation(X, adjacency):
+        adjacency_coo = adjacency.tocoo()
+        edge_index = np.vstack((adjacency_coo.row, adjacency_coo.col))
+        edge_index = torch.tensor(edge_index, dtype=torch.long)
+    
+        x = torch.tensor(X, dtype=torch.float)
+        return Data(x=x, edge_index=edge_index)
+        
+    data = load_data_gradient_simulation(X_simulated, adjacency)
+
+    dataloader = NeighborLoader( 
+        data,
+        input_nodes=torch.arange(data.num_nodes),
+        num_neighbors=[10, 5],
+        batch_size=2048,
+        shuffle=True
+    )
+    
+    return adata, data, dataloader, coords, domain_ids, cell_types_obs
+
 step2_run_prev_simulation = step2_run
 step3_postprocess_prev_simulation = step3_postprocess
 
