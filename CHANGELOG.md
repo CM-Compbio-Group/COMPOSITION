@@ -139,10 +139,11 @@ All notable changes to this project will be documented in this file.
 
 ## [2.0.0] Revision
 #### Added - 2026-12-24
-- Uploaded breast cancer Xenium data including model weights
-- Uploaded mouse brain VisiumHD source
-- Uploaded mouse brain 3D STARmap data
-- Uploaded public breast cancer Xenium data (19 tissue sections from 17 breast cancer patients)
+- Uploaded public breast cancer Xenium data including model weights
+- Uploaded public mouse brain VisiumHD source
+- Uploaded public mouse brain Xenium data
+- Uploaded public mouse brain 3D STARmap data
+- Uploaded public breast cancer Xenium data (19 tissue sections from 17 breast cancer patients) including model weights
 
 #### Added - 2026-12-31
 - Added step1_gradient_simulation
