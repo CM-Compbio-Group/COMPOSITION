@@ -139,7 +139,9 @@ All notable changes to this project will be documented in this file.
 
 ## [2.0.0] Revision
 #### Added - 2026-12-24
-- Uploaded model weights for breast cancer data
+- Uploaded the first simulation data
+- Uploaded breast cancer data including model weights
+- Uploaded VisiumHD source
 
 #### Added - 2026-12-31
 - Added step1_gradient_simulation
