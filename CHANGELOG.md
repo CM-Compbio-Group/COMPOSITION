@@ -148,3 +148,6 @@ All notable changes to this project will be documented in this file.
 #### Added - 2026-12-31
 - Added step1_gradient_simulation
 - Added step1_spatial_gp_simulation
+
+#### Fixed - 2027-01-01
+- Fixed 18 min in README.md to 14 min; it's related to train_2nd
