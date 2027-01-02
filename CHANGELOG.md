@@ -137,7 +137,9 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [2.0.0] Revision
+## [2.0.0] 
+#### Revision - 2026-12-21
+
 #### Added - 2026-12-24
 - Uploaded public breast cancer Xenium data including model weights
 - Uploaded public mouse brain VisiumHD source
